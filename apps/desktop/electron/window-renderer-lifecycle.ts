@@ -126,6 +126,7 @@ export interface LifecycleWindowLike {
   webContents: {
     on(event: string, listener: (...args: any[]) => void): unknown
     reload?(): void
+    getURL?(): string
     removeListener?(event: string, listener: (...args: any[]) => void): unknown
   }
 }
@@ -286,6 +287,27 @@ export function installWindowRendererLifecycle(
   const now = options.now
   const budgetRef = options.recentReloadTimesRef ?? { current: [] }
   const contents = win.webContents
+  const trackRecoveryPage = Boolean(onRendererTerminated && contents.getURL)
+  let recoveryAttempted = false
+
+  const surfaceTermination = (details?: RendererLifecycleDetails) => {
+    if (trackRecoveryPage) {
+      if (recoveryAttempted) {
+        return
+      }
+      // Set before the callback: its loadURL can emit another termination.
+      recoveryAttempted = true
+    }
+
+    onRendererTerminated?.(details)
+  }
+
+  const onDidFinishLoad = () => {
+    const url = contents.getURL?.()
+    if (url && !url.startsWith('data:')) {
+      recoveryAttempted = false
+    }
+  }
 
   const onRendererGone = (_event: unknown, details?: RendererLifecycleDetails) => {
     const destroyed = win.isDestroyed() || options.isIntentionalTeardown?.() === true
@@ -323,7 +345,7 @@ export function installWindowRendererLifecycle(
         onCrashLoopSuppressed?.(details)
         // The budget is spent and the window is still live: end on the caller's
         // recovery affordance, not a dead window (#85048).
-        onRendererTerminated?.(details)
+        surfaceTermination(details)
 
         return
       }
@@ -335,7 +357,7 @@ export function installWindowRendererLifecycle(
           `[renderer:${kind}] renderer terminated while live (reason=${String(details?.reason || 'unknown')}` +
             `${details?.exitCode === undefined ? '' : `, exitCode=${String(details.exitCode)}`}); not reloading`
         )
-        onRendererTerminated?.(details)
+        surfaceTermination(details)
       }
 
       return
@@ -446,6 +468,9 @@ export function installWindowRendererLifecycle(
   contents.on('render-process-gone', onRendererGone)
   contents.on('unresponsive', onUnresponsive)
   contents.on('did-fail-load', onDidFailLoad)
+  if (trackRecoveryPage) {
+    contents.on('did-finish-load', onDidFinishLoad)
+  }
 
   let disposed = false
 
@@ -460,6 +485,9 @@ export function installWindowRendererLifecycle(
       contents.removeListener('render-process-gone', onRendererGone)
       contents.removeListener('unresponsive', onUnresponsive)
       contents.removeListener('did-fail-load', onDidFailLoad)
+      if (trackRecoveryPage) {
+        contents.removeListener('did-finish-load', onDidFinishLoad)
+      }
     }
   }
 }

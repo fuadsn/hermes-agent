@@ -623,3 +623,40 @@ test('onRendererGone observes a live-window renderer loss but never teardown, an
 
   assert.deepEqual(gone, ['crashed'])
 })
+
+test('a recovery page cannot re-enter terminal recovery before the app page loads', () => {
+  const fake = makeFakeWindow()
+  let url = 'data:text/html,recovery'
+  const win = { ...fake, webContents: { ...fake.webContents, getURL: () => url } }
+  let attempts = 0
+  const launchFailed = { reason: 'launch-failed', exitCode: 1002 }
+  const dispose = installWindowRendererLifecycle(win, {
+    kind: 'main',
+    callbacks: {
+      log: () => undefined,
+      onRendererTerminated: () => {
+        attempts += 1
+        if (attempts === 1) {
+          win.webContents.emit('render-process-gone', {}, launchFailed)
+        }
+      }
+    }
+  })
+
+  win.webContents.emit('render-process-gone', {}, launchFailed)
+  assert.equal(attempts, 1)
+
+  win.webContents.emit('did-finish-load', {})
+  win.webContents.emit('render-process-gone', {}, launchFailed)
+  assert.equal(attempts, 1)
+
+  url = 'file:///hermes/index.html'
+  win.webContents.emit('did-finish-load', {})
+  win.webContents.emit('render-process-gone', {}, launchFailed)
+  assert.equal(attempts, 2)
+
+  dispose()
+  win.webContents.emit('did-finish-load', {})
+  win.webContents.emit('render-process-gone', {}, launchFailed)
+  assert.equal(attempts, 2)
+})
